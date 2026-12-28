@@ -38,7 +38,7 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
 @media(max-height:640px){#rt{font-size:64px}.big .num{font-size:60px}}
 </style></head><body>
 <main id="home" class="pad g">
-<header class="row sp"><h1>EchoBike Live</h1><small id="ver">v3</small></header>
+<header class="row sp"><h1>EchoBike Live</h1><small id="ver">v4</small></header>
 <div class="card g"><div class="row sp"><h2 id="bs">Vélo non connecté</h2><span class="dim" id="bn"></span></div>
 <div class="live4"><div><div class="num" id="hw">–</div><small>W</small></div><div><div class="num" id="hc">–</div><small>tr/min</small></div><div><div class="num" id="hh">–</div><small>bpm</small></div><div><div class="num" id="hv">–</div><small>km/h</small></div></div>
 <div class="row"><button class="main" id="con">Connecter le vélo</button><button id="demo">Mode démo</button></div>
@@ -80,23 +80,30 @@ const parse=dv=>{let o=2;const f=dv.getUint16(0,true),r={},n=dv.byteLength,u8=()
  if(!b(0))r.v=u16()/100;if(b(1))u16();if(b(2))r.c=u16()/2;if(b(3))u16();if(b(4)){const a=u16(),h=u8();r.d=a+h*65536}if(b(5))s16();if(b(6))r.w=s16();if(b(7))s16();if(b(8)){const k=u16();u16();u8();if(k!==65535)r.k=k}if(b(9))r.h=u8();if(b(10))u8();if(b(11))r.e=u16();
  for(const k in r)if(!Number.isFinite(r[k]))delete r[k];return r};
 let B={},seen=0,moved=0,dev=null,want=false,simT=0,mode='';
-const onFrame=dv=>{const r=parse(dv),t=Date.now();if(r.d!==B.d||r.e!==B.e||!moved)moved=t;B={...B,...r};seen=t;if(!$('home').hidden)drawHome()};
+const onFrame=dv=>{const r=parse(dv),t=Date.now();if((r.d===undefined&&r.e===undefined)||r.d!==B.d||r.e!==B.e||r.w!==B.w||!moved)moved=t;B={...B,...r};seen=t;if(!$('home').hidden)drawHome()};
 const live=()=>Date.now()-seen<3500;
 // la console peut répéter sa dernière trame à l'arrêt : distance et temps figés = 0 W
 const cur=()=>{if(!live())return null;const idle=Date.now()-moved>4000;return{w:idle?0:Math.max(0,B.w??0),c:idle?0:B.c??0,h:B.h&&B.h<250?B.h:0,v:idle?0:B.v??0,d:B.d??0,k:B.k??0}};
 const bst=(t,n='')=>{$('bs').textContent=t;$('bn').textContent=n};
 // Bluefy refuse les UUID courts (erreur 2) : toujours les écrire en entier
-const FT='00001826-0000-1000-8000-00805f9b34fb',BD='00002ad2-0000-1000-8000-00805f9b34fb';let step='';
-const sub=async()=>{step='connexion';const g=await dev.gatt.connect();step='service vélo';const s=await g.getPrimaryService(FT);step='données';const c=await s.getCharacteristic(BD);c.oncharacteristicvaluechanged=e=>onFrame(e.target.value);step='abonnement';await c.startNotifications();mode='ble';bst('Vélo connecté',dev.name||'');$('start').disabled=false;$('con').textContent='Déconnecter'};
+const FT='00001826-0000-1000-8000-00805f9b34fb',BD='00002ad2-0000-1000-8000-00805f9b34fb';let step='',chr=null,got=0,ev=0,raw='',bad='';
+const hex=d=>{let o='';for(let i=0;i<d.byteLength;i++)o+=d.getUint8(i).toString(16).padStart(2,'0')+' ';return o.trim()},wait=t=>new Promise(r=>setTimeout(r,t));
+// aucune trame : autre écoute, puis commande de démarrage FTMS, puis diagnostic à l'écran
+const watch=async(s,c,h)=>{const mine=()=>chr===c&&dev?.gatt?.connected!==false,log=[];await wait(3000);if(got||!mine())return done(log);
+ try{c.oncharacteristicvaluechanged=h;await c.startNotifications();log.push('écoute 2 ok')}catch(e){log.push('écoute 2 : '+(e?.message||e))}await wait(2000);if(got||!mine())return done(log);
+ try{const p=await s.getCharacteristic('00002ad9-0000-1000-8000-00805f9b34fb');try{await p.startNotifications()}catch{}for(const b of[0,7]){const u=new Uint8Array([b]);await(p.writeValueWithResponse?p.writeValueWithResponse(u):p.writeValue(u));await wait(300)}log.push('commande ok')}catch(e){log.push('commande : '+(e?.message||e))}await wait(3000);if(got||!mine())return done(log);
+ try{const l=await s.getCharacteristics();log.push('canaux '+l.map(x=>String(x.uuid).slice(4,8)).join(' '))}catch(e){log.push('canaux : '+(e?.message||e))}if(mine())done(log)};
+const done=log=>{if(chr&&mode==='ble')$('bh').textContent=got?(bad?`Données reçues mais illisibles : ${bad} [${raw}]`:B.w===undefined?`Données reçues sans puissance [${raw}]`:'Données reçues. Tu peux démarrer.'):`Connecté, mais aucune donnée reçue. Pédale, et envoie une capture de ce message : signaux ${ev}, ${bad?bad+', ':''}${log.join(', ')}.`};
+const sub=async()=>{step='connexion';const g=await dev.gatt.connect();step='service vélo';const s=await g.getPrimaryService(FT);step='données';const c=await s.getCharacteristic(BD);chr=c;got=0;ev=0;bad='';let lt=0,lh='',c2=null;const h=e=>{ev++;const v=e?.target?.value??e?.currentTarget?.value??e?.value??e?.detail?.value??c.value??c2?.value;if(!v)return;let dv;try{dv=ArrayBuffer.isView(v)?new DataView(v.buffer,v.byteOffset,v.byteLength):new DataView(v)}catch(q){bad='format '+Object.prototype.toString.call(v);return}const x=hex(dv),n=Date.now();if(x===lh&&n-lt<50)return;lh=x;lt=n;got++;raw=x;try{onFrame(dv)}catch(q){bad=String(q?.message||q)}};if(c.addEventListener)c.addEventListener('characteristicvaluechanged',h);else c.oncharacteristicvaluechanged=h;step='abonnement';c2=await c.startNotifications();if(c2&&c2!==c)c2.addEventListener?.('characteristicvaluechanged',h);watch(s,c,h);mode='ble';bst('Vélo connecté',dev.name||'');$('start').disabled=false;$('con').textContent='Déconnecter'};
 const retry=async()=>{for(let i=0;want&&i<60;i++){bst('Reconnexion…');try{await sub();toast('Vélo reconnecté');return}catch{await new Promise(r=>setTimeout(r,2000))}}if(want){want=false;mode='';bst('Connexion perdue');$('con').textContent='Connecter le vélo'}};
-const off=()=>{want=false;clearInterval(simT);if(dev?.gatt?.connected)dev.gatt.disconnect();mode='';seen=0;B={};moved=0;bst('Vélo non connecté');$('con').textContent='Connecter le vélo';$('start').disabled=true;drawHome()};
+const off=()=>{want=false;chr=null;clearInterval(simT);if(dev?.gatt?.connected)dev.gatt.disconnect();mode='';seen=0;B={};moved=0;bst('Vélo non connecté');$('con').textContent='Connecter le vélo';$('start').disabled=true;drawHome()};
 let miss=0;
 $('con').onclick=async()=>{if(mode==='ble'){off();return}
  if(!navigator.bluetooth?.requestDevice){$('bh').textContent='Ce navigateur n’a pas le Bluetooth. Sur iPhone, ouvre cette page dans l’app gratuite Bluefy. Sur ordinateur ou Android : Chrome.';return}
  clearInterval(simT);mode='';try{bst('Recherche…');step='recherche';const all={acceptAllDevices:true,optionalServices:[FT]},t0=Date.now();
   if(miss)dev=await navigator.bluetooth.requestDevice(all);
   else try{dev=await navigator.bluetooth.requestDevice({filters:[{services:[FT]},{namePrefix:'ECHO'},{namePrefix:'Echo'},{namePrefix:'Rogue'}],optionalServices:[FT]})}catch(e){if(Date.now()-t0>1500)throw e;dev=await navigator.bluetooth.requestDevice(all)}
-  dev.addEventListener?.('gattserverdisconnected',()=>{if(want)retry()});bst('Connexion…',dev.name||'');await sub();want=true;miss=0;$('bh').textContent='Pédale quelques secondes : les valeurs doivent bouger.'}
+  dev.addEventListener?.('gattserverdisconnected',()=>{if(want)retry()});bst('Connexion…',dev.name||'');await sub();want=true;miss=0;if(!got)$('bh').textContent='Pédale quelques secondes : les valeurs doivent bouger.'}
  catch(e){miss++;mode='';bst('Vélo non connecté');$('start').disabled=true;$('bh').textContent=`Échec à l’étape « ${step} » (${[e?.name,e?.message||String(e)].filter(Boolean).join(' : ')}). Vérifie que le Bluetooth est activé et autorisé pour Bluefy. Ferme l’app Echo Bike, réveille la console, puis réessaie.${miss?' La recherche affichera maintenant tous les appareils : choisis celui dont le nom commence par ECHO.':''}`}};
 
 /* vélo simulé : fabrique de vraies trames FTMS, lues par le même décodeur */
